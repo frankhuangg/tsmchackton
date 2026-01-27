@@ -17,6 +17,8 @@ parser.add_argument("-b", "--batch_size", type=int, help="batch size", required=
 parser.add_argument("-e", "--epochs", type=int, help="number of training epochs", required=False, default=10)
 parser.add_argument("-p", "--pretrained_weights", type=str, help="path to pretrained weights file", required=False, default=None)
 parser.add_argument("-f", "--dataset_fraction", type=float, help="portion of dataset to use (e.g., 0.1)", required=False, default=1)
+parser.add_argument("-w", "--workers", type=int, help="number of workers to use (default: 24)", required=False, default=12)
+parser.add_argument("-s", "--dataset_source", type=str, choices=["SynthOutdoor", "VIDIT", "SynthStreet"], default="SynthStreet", help="選擇要使用的資料集 (可用選項: SynthOutdoor, VIDIT, SynthStreet, 預設: SynthStreet)")
 args = parser.parse_args()
 
 
@@ -28,6 +30,8 @@ pretrained_weights = args.pretrained_weights
 batch_size = args.batch_size
 N_epochs = args.epochs
 portion = args.dataset_fraction
+num_workers = args.workers
+dataset_source = args.dataset_source
 
 
 seed = 101 # seed for reproducibility of random split
@@ -97,9 +101,12 @@ with open(gt_path) as f:
 
 out_lines = []
 for line in lines:
-    match = re.search('scene.*', line)
-    if(match):
-        out_lines.append(match.group(0) + '\n')
+    if dataset_source == "SynthOutdoor":
+        match = re.search('scene.*', line)
+        if(match):
+            out_lines.append(match.group(0) + '\n')
+    else:
+        out_lines.append(line)
 
 gt_path = os.path.join(dataset_path, "light_out.csv")
 with open(gt_path, "w") as f:
@@ -114,7 +121,7 @@ val_dir = os.path.join(dataset_path, "val")
 
 model_output_names = ['L', 'L_img']
 img_size = (144,256)
-train_loader = Data_loader(batch_size, train_dir, gt_path, img_size = img_size, model_output_names=model_output_names)
+train_loader = Data_loader(batch_size, train_dir, gt_path, img_size = img_size, model_output_names=model_output_names, apply_augmentation=False)
 val_loader = Data_loader(batch_size, val_dir, gt_path, img_size = img_size, model_output_names=model_output_names)
 
 print("created data loaders.")
@@ -142,9 +149,9 @@ history = model.fit(
         epochs=N_epochs,
         validation_data=val_loader,
         validation_steps=int(portion * (val_loader.N_samples() // batch_size)),
-        callbacks = [checkpoint]
-        # workers=50, # uncomment if hardware supports it
-        # use_multiprocessing=True
+        callbacks = [checkpoint],
+        workers=num_workers, # uncomment if hardware supports it
+        use_multiprocessing=True
         )
 
 

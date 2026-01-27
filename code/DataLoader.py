@@ -3,26 +3,28 @@ from tensorflow.keras.preprocessing.image import ImageDataGenerator
 from keras.preprocessing.image import load_img
 import os
 import re
+import time
 import keras
 import numpy as np
 import matplotlib.pyplot as plt
 import random
 from PIL import Image
-import cv2
 import math
+from tqdm import tqdm
 
 
 class Data_loader(tf.keras.utils.Sequence):
     
     # img_size può essere None oppure (W,H),
-    def __init__(self, batch_size, imgs_path, gt_path, img_size = None, apply_augmentation = False, 
-                 model_output_names = ['L', 'L_img']):
+    def __init__(self, batch_size, imgs_path, gt_path = None, img_size = None, apply_augmentation = False, 
+                 model_output_names = ['L', 'L_img'], is_test = False):
 
         self.batch_size = batch_size
         self.imgs_path = imgs_path
         self.gt_path = gt_path
         self.img_size = img_size
         self.model_output_names = model_output_names
+        self.is_test = is_test
 
 
         # se questo flag é false l'immagine viene solo riscalat
@@ -31,25 +33,31 @@ class Data_loader(tf.keras.utils.Sequence):
         # carico la lista dei nomi delle immagini nel percorso passato
         regex_img = r".*\.(png|jpg)$"
         self.list_imgs = [f for f in os.listdir(imgs_path) if re.search(regex_img,f)]
-
-        random.seed(100)
-        random.shuffle(self.list_imgs)
-
-        # leggo il file del groundtruth e creo una mappa: nome_immagine -> direzione luce
-        with open(self.gt_path) as f:
-            lines = f.readlines()
         
-        self.gt = {}
-        for line in lines[2:]:
-            tokens = line.split(";")
-            name = tokens[0]
-            theta = float(tokens[1])
-            phi = float(tokens[2])
-            Ly = math.sin(phi)
-            Lx = math.cos(phi) * math.cos(theta)
-            Lz = math.cos(phi) * math.sin(theta)
+        if not self.is_test:
+            random.seed(100)
+            random.shuffle(self.list_imgs)
 
-            self.gt[name] = [Lx,Ly,Lz]
+        self.gt = None
+        if self.gt_path is not None:
+            with open(self.gt_path) as f:
+                lines = f.readlines()
+        
+            self.gt = {}
+            for line in lines:
+                tokens = line.split(";")
+                name = tokens[0]
+                # theta = float(tokens[1])
+                # phi = float(tokens[2])
+                # Ly = math.sin(phi)
+                # Lx = math.cos(phi) * math.cos(theta)
+                # Lz = math.cos(phi) * math.sin(theta)
+
+                Lx = float(tokens[1])
+                Ly = float(tokens[2])
+                Lz = float(tokens[3])
+
+                self.gt[name] = [Lx,Ly,Lz]
             
 
         print("n. imgs: {}".format(len(self.list_imgs)))
@@ -86,7 +94,8 @@ class Data_loader(tf.keras.utils.Sequence):
 
 
     def shuffle(self):
-        random.shuffle(self.list_imgs)
+        if not self.is_test:
+            random.shuffle(self.list_imgs)
 
     def get_gt(self):
         return self.gt
@@ -126,7 +135,7 @@ class Data_loader(tf.keras.utils.Sequence):
 
         
         data_manipulator = self.img_augmenter if augment else self.rescaler
-        #data_manipulator = self.rescaler
+        #data_manipulator = self.rescaleri
         
         for i in range(self.batch_size):
             # carico l'immagine
@@ -136,6 +145,7 @@ class Data_loader(tf.keras.utils.Sequence):
 
             # retrieve luminance image as one of the outputs -> V channel
             L_im = hsv_im[...,-1]
+            L_im = np.expand_dims(L_im, axis=-1)
 
             x_i = np.array(orig_im, dtype = np.float32)# / 255.0
             
@@ -150,14 +160,17 @@ class Data_loader(tf.keras.utils.Sequence):
             # apply transormation to output
             L_im = data_manipulator.apply_transform(data_manipulator.standardize(L_im), params_img_transf)
             y2.append(L_im)
+            
 
             # load gt light direction
-            Lx,Ly,Lz = self.gt[batch_img_list[i]]
-            if params_img_transf['flip_horizontal']:
-                Lx = -Lx
-                print("{} is flipped".format(i))
-                
-            y1.append(np.array((Lx, Ly, Lz)))
+            if self.gt is not None:
+                Lx,Ly,Lz = self.gt[batch_img_list[i]]
+                if params_img_transf['flip_horizontal']:
+                    Lx = -Lx
+                    # print("{} is flipped".format(i))
+                y1.append(np.array((Lx, Ly, Lz)))
+            else:
+                y1.append(np.array((np.nan, np.nan, np.nan)))
             
         y[self.model_output_names[0]] = np.array(y1)
         y[self.model_output_names[1]] = np.array(y2)
@@ -188,6 +201,14 @@ class Data_loader(tf.keras.utils.Sequence):
         """Returns tuple (input_img, mask) correspond to batch #idx."""
         return self.get_batch(idx, img_size = self.img_size, augment = self.apply_augmentation)
 
+
+    def get_ground_truth(self):
+        if self.gt is not None:
+            gt_lights = np.array([self.gt[img_name] for img_name in self.list_imgs])
+        else:
+            gt_lights = np.array([(np.nan, np.nan, np.nan) for img_name in self.list_imgs])
+
+        return gt_lights
 
 
     def visualize_batch(self, batch_index = -1, img_size = None, view_gt = True, do_augment = False):
@@ -238,5 +259,24 @@ class Data_loader(tf.keras.utils.Sequence):
             plt.show()
             
             
-            
+if __name__ == '__main__':            
+    dataset_path = '/home/aaid_admin_hackathon_cloudmile_v/data/Dataset/SynthStreetPublicWorking'
+    
+    train_dir = os.path.join(dataset_path, "train")
+    val_dir = os.path.join(dataset_path, "val")
+    gt_path = os.path.join(dataset_path, "light.csv")
+
+    batch_size = 24
+    model_output_names = ['L', 'L_img']
+    img_size = (144,256)
+    train_loader = Data_loader(batch_size, train_dir, gt_path, img_size = img_size, model_output_names=model_output_names)
+    val_loader = Data_loader(batch_size, val_dir, gt_path, img_size = img_size, model_output_names=model_output_names)
+
+    gt_lights = train_loader.get_ground_truth()
+    
+    now = time.time()
+    for data in tqdm(train_loader):
+        x = data[0]
+        y = data[1]
+        # print(x.shape, y['L'].shape, y['L_img'].shape) # (24, 144, 256, 3), (24, 3), (24, 144, 256, 1)
 

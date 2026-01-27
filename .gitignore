@@ -1,6 +1,45 @@
-/models*
-/test*
-/venv*
-/model*
-/models_phong_plus
-**__pycache__
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv
+
+# Model files and checkpoints
+/models*/
+/model*/
+/models_phong_plus/
+*.hdf5
+*.h5
+*.keras
+*.weights
+
+# Dataset and data files
+dataset/
+data/
+/test*/
+*.csv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Logs
+logs/
+*.log
