@@ -35,7 +35,7 @@ class MyInception(nn.Module):
         # 1x1 conv branch
         self.conv1 = nn.Sequential(
             nn.Conv2d(in_channels, N_channels1, kernel_size=1, stride=1, padding=0),
-            nn.BatchNorm2d(N_channels1),
+            nn.BatchNorm2d(N_channels1, momentum=0.01),  # 修正：對應 TF momentum=0.99
             nn.ReLU(inplace=True)
         )
         
@@ -46,11 +46,11 @@ class MyInception(nn.Module):
             
             branch = nn.Sequential(
                 nn.Conv2d(in_channels, N_channels_out_a, kernel_size=1, stride=1, padding=0),
-                nn.BatchNorm2d(N_channels_out_a),
+                nn.BatchNorm2d(N_channels_out_a, momentum=0.01),  # 修正：對應 TF momentum=0.99
                 nn.ReLU(inplace=True),
                 nn.Conv2d(N_channels_out_a, N_channels_out_b, 
                          kernel_size=filter_size, stride=1, padding=pad_size),
-                nn.BatchNorm2d(N_channels_out_b),
+                nn.BatchNorm2d(N_channels_out_b, momentum=0.01),  # 修正：對應 TF momentum=0.99
                 nn.ReLU(inplace=True)
             )
             self.hidden_layers.append(branch)
@@ -187,7 +187,7 @@ class NormalsNetworkInception(nn.Module):
         # Initial conv: 3 → 128 channels
         self.initial_conv = nn.Sequential(
             nn.Conv2d(3, 128, kernel_size=7, stride=1, padding=3),
-            nn.BatchNorm2d(128),
+            nn.BatchNorm2d(128, momentum=0.01),  # 修正：對應 TF momentum=0.99
             nn.ReLU(inplace=True)
         )
         

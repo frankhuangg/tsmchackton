@@ -63,10 +63,10 @@ class LightNetworkResNet(nn.Module):
         self.fc = nn.Sequential(
             nn.Linear(512, 256),
             nn.ReLU(inplace=True),
-            nn.Dropout(0.5),
+            nn.Dropout(0.3),  # 降低 dropout 率
             nn.Linear(256, 64),
             nn.ReLU(inplace=True),
-            nn.Dropout(0.5),
+            nn.Dropout(0.3),  # 降低 dropout 率
             nn.Linear(64, 3)  # Output: 3D light direction vector
         )
         

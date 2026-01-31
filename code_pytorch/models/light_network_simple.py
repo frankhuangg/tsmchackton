@@ -55,7 +55,7 @@ class LightNetworkSimple(nn.Module):
         
         # Fully connected layers
         self.fc1 = nn.Linear(128, 64)
-        self.dropout = nn.Dropout(0.5)
+        self.dropout = nn.Dropout(0.3)  # 降低 dropout 率以保留更多特徵
         self.fc2 = nn.Linear(64, 3)
     
     def forward(self, x):
@@ -91,7 +91,9 @@ class LightNetworkSimple(nn.Module):
         x = self.dropout(x)
         light = self.fc2(x)
         
-        # L2 normalization
+        # L2 normalization - 保持以確保物理層穩定
+        # 雖然 TF 版本網路輸出沒 normalize，但物理計算需要穩定的向量長度
+        # 否則 N·L 數值範圍不穩定，loss 無法收斂
         light = F.normalize(light, p=2, dim=1)
         
         return light

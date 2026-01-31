@@ -97,6 +97,8 @@ class LightEstimationDataset(Dataset):
         Augmentation and normalization are applied in __getitem__
         to match TF ImageDataGenerator behavior
         """
+        # 完全還原 TF 實作：只做 resize 和 rescale (ToTensor)
+        # samplewise normalization 在 __getitem__ 中手動應用
         self.base_transform = transforms.Compose([
             transforms.Resize(self.img_size[::-1]),  # PIL uses (h, w)
             transforms.ToTensor(),  # Converts to [0, 1] and changes to (C, H, W)
@@ -170,15 +172,16 @@ class LightEstimationDataset(Dataset):
             image = torch.flip(image, dims=[2])  # Flip width dimension
             luminance = torch.flip(luminance, dims=[2])
         
-        # CRITICAL FIX: 統一使用 [0,1]，不做 samplewise normalization
-        # 原因：
-        # 1. 避免 Train/Val 分佈不一致 (Train用-2~2, Val用0~1會導致驗證完全失效)
-        # 2. 配合 Modern 物理層 (ReLU + 0~1 Target)，輸入也應該是 0~1
-        # 3. Image 和 Luminance 都保持 [0,1]，邏輯一致
-        # 
-        # if self.apply_augmentation:
-        #     image = self._apply_samplewise_normalization(image)
-        # 已移除 samplewise normalization，全程使用 [0,1]
+        # 應用 samplewise normalization 到 IMAGE
+        # TF: data_manipulator.standardize(x_i)
+        # 效果：每張圖片獨立做 (x - mean) / std，讓 mean≈0, std≈1
+        image = self._apply_samplewise_normalization(image)
+        
+        # ⚠️ LUMINANCE 不做 normalize！
+        # 原因：luminance 是物理 target，必須保持 [0,1] 範圍
+        # 如果 normalize，MSE loss 會計算錯誤（predicted 是 [0,1]，GT 變成 [-3,+3]）
+        # 雖然 TF 代碼也對 luminance 做了 standardize，但這可能是個 bug
+        # luminance = self._apply_samplewise_normalization(luminance)  # 不做！
         
         # Prepare output
         sample = {
@@ -205,7 +208,8 @@ class LightEstimationDataset(Dataset):
 
 
 def create_data_loaders(dataset_path, batch_size=8, num_workers=4, 
-                        img_size=(256, 144), dataset_source="SynthStreet"):
+                        img_size=(256, 144), dataset_source="SynthStreet",
+                        apply_augmentation=True):
     """
     Create train, validation, and test dataloaders
     
@@ -215,6 +219,7 @@ def create_data_loaders(dataset_path, batch_size=8, num_workers=4,
         num_workers: Number of worker processes
         img_size: Image size (width, height)
         dataset_source: Dataset name (for finding light.csv)
+        apply_augmentation: Whether to apply data augmentation for training (default: True)
         
     Returns:
         dict with train_loader, val_loader, test_loader
@@ -229,12 +234,10 @@ def create_data_loaders(dataset_path, batch_size=8, num_workers=4,
     has_splits = all([os.path.exists(p) for p in [train_path, val_path, test_path]])
     
     if has_splits:
-        print("Found train/val/test split directories")
-        # CRITICAL: Use samplewise normalization for training
-        # This matches our successful One Batch Overfitting test
+        print(f"Found train/val/test split directories (augmentation={apply_augmentation})")
         train_dataset = LightEstimationDataset(
             train_path, gt_path, img_size=img_size, 
-            apply_augmentation=True, is_test=False  # Changed to True!
+            apply_augmentation=apply_augmentation, is_test=False  # 使用傳入參數
         )
         val_dataset = LightEstimationDataset(
             val_path, gt_path, img_size=img_size,

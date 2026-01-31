@@ -5,6 +5,7 @@ Equivalent to train_light_normals_fusion.py but using PyTorch and ResNet
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts, LinearLR, SequentialLR
 from torch.utils.tensorboard import SummaryWriter
 import argparse
 import os
@@ -334,7 +335,7 @@ def main():
         # 使用 L1 + L2 loss，但初期降低 L2 权重
         # 策略：先让 L1 Loss 带模型学会正确方向，再让物理 Loss 微调
         # 原因：物理层有 ReLU，训练初期如果方向错误，梯度会被清零
-        criterion = FusionLoss(weight_light=1.0, weight_luminance=0.1)
+        criterion = FusionLoss(weight_light=1.0, weight_luminance=1.0)
     else:
         # Use simple light direction loss
         criterion = LightDirectionLoss(angular_weight=1.0, mse_weight=1.0)
@@ -408,15 +409,6 @@ def main():
             }, checkpoint_path)
             print(f"Saved best model with Mean Angular Error: {val_metrics['mean_angular_error']:.2f}°")
         
-        # Save checkpoint every 10 epochs
-        if epoch % 10 == 0:
-            checkpoint_path = os.path.join(args.model_dir, f'checkpoint_epoch_{epoch}.pth')
-            torch.save({
-                'epoch': epoch,
-                'model_state_dict': model.state_dict(),
-                'optimizer_state_dict': optimizer.state_dict(),
-                'val_metrics': val_metrics,
-            }, checkpoint_path)
     
     # Save final model
     final_path = os.path.join(args.model_dir, 'final_model.pth')
