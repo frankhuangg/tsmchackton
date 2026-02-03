@@ -10,6 +10,13 @@ from .normals_network_inception import NormalsNetworkInception, get_normals_netw
 from .light_network_simple import LightNetworkSimple, get_light_network_simple
 from .fusion_network_inception import FusionNetworkInception, get_fusion_network_inception
 
+# DSINE-based models
+from .fusion_network_dsine import FusionNetworkDSINE, load_dsine_model
+
+# Swin Transformer-based models (actually ConvNeXt)
+from .normals_network_swin import ConvNeXtNormalsNetwork, get_normals_network_swin
+from .fusion_network_swin import FusionNetworkSwin, get_fusion_network_swin
+
 __all__ = [
     # ResNet-based
     'LightNetworkResNet', 
@@ -23,4 +30,12 @@ __all__ = [
     'get_normals_network_inception',
     'get_light_network_simple',
     'get_fusion_network_inception',
+    # DSINE-based
+    'FusionNetworkDSINE',
+    'load_dsine_model',
+    # Swin Transformer-based
+    'ConvNeXtNormalsNetwork',
+    'FusionNetworkSwin',
+    'get_normals_network_swin',
+    'get_fusion_network_swin',
 ]

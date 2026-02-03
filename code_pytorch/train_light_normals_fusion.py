@@ -2,13 +2,16 @@
 Training script for Light Direction Estimation (PyTorch)
 Equivalent to train_light_normals_fusion.py but using PyTorch and ResNet
 """
+import os
+# 關閉 TensorFlow oneDNN 警告
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts, LinearLR, SequentialLR
 from torch.utils.tensorboard import SummaryWriter
 import argparse
-import os
 import time
 from pathlib import Path
 import numpy as np
@@ -16,8 +19,12 @@ import numpy as np
 from models.fusion_network_resnet import FusionNetworkResNet, get_fusion_network_resnet
 from models.light_network_resnet import LightNetworkResNet, get_light_network_resnet
 from models.fusion_network_inception import FusionNetworkInception, get_fusion_network_inception
+from models.fusion_network_dsine import FusionNetworkDSINE, get_fusion_network_dsine
 from models.light_network_simple import LightNetworkSimple, get_light_network_simple
 from DataLoader import create_data_loaders
+
+# Fusion model types
+FUSION_MODELS = (FusionNetworkResNet, FusionNetworkInception, FusionNetworkDSINE)
 
 
 def parse_args():
@@ -45,8 +52,10 @@ def parse_args():
     parser.add_argument("--fusion", action="store_true",
                        help="Use fusion network (normals + light), otherwise light only")
     parser.add_argument("--architecture", type=str, default="inception",
-                       choices=["inception", "resnet"],
-                       help="Network architecture: inception (original TF) or resnet (pretrained ImageNet)")
+                       choices=["inception", "resnet", "dsine"],
+                       help="Network architecture: inception (original TF), resnet (pretrained ImageNet), or dsine (DSINE normals + custom light)")
+    parser.add_argument("--dsine_checkpoint", type=str, default="pretrained/dsine/dsine.pt",
+                       help="Path to DSINE checkpoint (for --architecture dsine)")
     parser.add_argument("--device", type=str, default="cuda",
                        help="Device to use (cuda or cpu)")
     
@@ -173,7 +182,7 @@ def train_one_epoch(model, train_loader, criterion, optimizer, device, epoch, us
         # Forward pass
         optimizer.zero_grad()
         
-        if isinstance(model, (FusionNetworkResNet, FusionNetworkInception)):
+        if isinstance(model, FUSION_MODELS):
             # Fusion model returns dict with 'light', 'normals', 'luminance'
             outputs = model(images)
             
@@ -224,7 +233,7 @@ def validate(model, val_loader, criterion, device, use_fusion=False):
             gt_luminance = batch['luminance'].to(device)
             
             # Forward pass
-            if isinstance(model, (FusionNetworkResNet, FusionNetworkInception)):
+            if isinstance(model, FUSION_MODELS):
                 outputs = model(images)
                 predictions = outputs['light']
                 
@@ -311,6 +320,10 @@ def main():
         if args.architecture == "inception":
             print("Using Fusion Network - Inception (Original TF Architecture)")
             model = get_fusion_network_inception()
+        elif args.architecture == "dsine":
+            print("Using Fusion Network - DSINE Normals + Custom Light Network")
+            print(f"DSINE checkpoint: {args.dsine_checkpoint}")
+            model = get_fusion_network_dsine(args.dsine_checkpoint, device=device)
         else:
             print("Using Fusion Network - ResNet18 (ImageNet Pretrained)")
             model = get_fusion_network_resnet(pretrained=True)
@@ -341,7 +354,17 @@ def main():
         criterion = LightDirectionLoss(angular_weight=1.0, mse_weight=1.0)
     
     # Optimizer
-    optimizer = optim.Adam(model.parameters(), lr=args.learning_rate)
+    # 對於 DSINE 模型，只優化 Light Network 和 Phong Layer
+    if args.architecture == "dsine" and args.fusion:
+        optimizer_params = model.get_trainable_parameters()
+        print(f"DSINE mode: Only training Light Network + Phong Layer")
+        trainable_params = sum(p.numel() for p in optimizer_params)
+        total_params = sum(p.numel() for p in model.parameters())
+        print(f"Trainable: {trainable_params:,} / Total: {total_params:,} ({trainable_params/total_params*100:.1f}%)")
+    else:
+        optimizer_params = model.parameters()
+    
+    optimizer = optim.Adam(optimizer_params, lr=args.learning_rate)
     
     # Learning rate scheduler
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(

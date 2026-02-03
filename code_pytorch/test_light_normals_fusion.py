@@ -15,6 +15,8 @@ from sklearn.metrics import auc
 
 from models.fusion_network_resnet import FusionNetworkResNet, get_fusion_network_resnet
 from models.fusion_network_inception import FusionNetworkInception, get_fusion_network_inception
+from models.fusion_network_dsine import FusionNetworkDSINE
+from models.fusion_network_swin import FusionNetworkSwin, get_fusion_network_swin
 from models.light_network_resnet import LightNetworkResNet, get_light_network_resnet
 from DataLoader import LightEstimationDataset
 from torch.utils.data import DataLoader
@@ -36,8 +38,10 @@ def parse_args():
     parser.add_argument("--fusion", action="store_true",
                        help="Use fusion network, otherwise light only")
     parser.add_argument("--architecture", type=str, default="inception",
-                       choices=["inception", "resnet"],
+                       choices=["inception", "resnet", "dsine", "swin"],
                        help="Network architecture (must match training)")
+    parser.add_argument("--dsine_checkpoint", type=str, default=None,
+                       help="Path to DSINE pretrained checkpoint (required for dsine architecture)")
     parser.add_argument("--device", type=str, default="cuda",
                        help="Device to use (cuda or cpu)")
     
@@ -264,12 +268,13 @@ def main():
     else:
         # Use same random_split as training (seed=42)
         print("No split directories found, using same split as training (seed=42)")
+        # CRITICAL: Must use is_test=False to match training shuffle behavior!
         full_dataset = LightEstimationDataset(
             args.dataset_folder,
             gt_path=gt_path,
             img_size=(256, 144),
             apply_augmentation=False,
-            is_test=True
+            is_test=False  # Must shuffle with seed=100 like training!
         )
         
         # Split: 70% train, 10% val, 20% test (same as training)
@@ -296,8 +301,16 @@ def main():
     if args.fusion:
         if args.architecture == "inception":
             model = get_fusion_network_inception()
-        else:
+        elif args.architecture == "resnet":
             model = get_fusion_network_resnet(pretrained=False)
+        elif args.architecture == "dsine":
+            if not args.dsine_checkpoint:
+                raise ValueError("DSINE architecture requires --dsine_checkpoint")
+            model = FusionNetworkDSINE(dsine_checkpoint_path=args.dsine_checkpoint)
+        elif args.architecture == "swin":
+            model = get_fusion_network_swin(pretrained_normals=False, img_size=(256, 144))
+        else:
+            raise ValueError(f"Unknown architecture: {args.architecture}")
     else:
         model = get_light_network_resnet(input_channels=3, pretrained=False)
     

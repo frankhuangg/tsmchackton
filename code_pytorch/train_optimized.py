@@ -8,14 +8,18 @@ Optimizations:
 3. Gradient clipping
 4. Curriculum learning for loss weights
 5. Data augmentation enabled
+6. DSINE integration for SOTA normal estimation
 """
+import os
+# 關閉 TensorFlow oneDNN 警告
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 from torch.utils.tensorboard import SummaryWriter
 import argparse
-import os
 import time
 from pathlib import Path
 import numpy as np
@@ -23,8 +27,13 @@ import numpy as np
 from models.fusion_network_resnet import FusionNetworkResNet, get_fusion_network_resnet
 from models.light_network_resnet import LightNetworkResNet, get_light_network_resnet
 from models.fusion_network_inception import FusionNetworkInception, get_fusion_network_inception
+from models.fusion_network_dsine import FusionNetworkDSINE, get_fusion_network_dsine
+from models.fusion_network_swin import FusionNetworkSwin, get_fusion_network_swin
 from models.light_network_simple import LightNetworkSimple, get_light_network_simple
 from DataLoader import create_data_loaders
+
+# Fusion model types
+FUSION_MODELS = (FusionNetworkResNet, FusionNetworkInception, FusionNetworkDSINE, FusionNetworkSwin)
 
 
 def parse_args():
@@ -52,8 +61,16 @@ def parse_args():
     parser.add_argument("--fusion", action="store_true",
                        help="Use fusion network (normals + light), otherwise light only")
     parser.add_argument("--architecture", type=str, default="inception",
-                       choices=["inception", "resnet"],
-                       help="Network architecture: inception (original TF) or resnet (pretrained ImageNet)")
+                       choices=["inception", "resnet", "dsine", "swin"],
+                       help="Network architecture: inception (original), resnet, dsine (CVPR 2024), or swin (Swin Transformer)")
+    parser.add_argument("--dsine_checkpoint", type=str, default=None,
+                       help="Path to DSINE checkpoint file (required for --architecture dsine)")
+    parser.add_argument("--unfreeze_dsine_epoch", type=int, default=None,
+                       help="Epoch to unfreeze DSINE for fine-tuning (DSINE only, e.g., 30)")
+    parser.add_argument("--unfreeze_ratio", type=float, default=0.5,
+                       help="Ratio of DSINE layers to unfreeze (0.0-1.0, default: 0.5 = last 50%%)")
+    parser.add_argument("--dsine_lr_ratio", type=float, default=0.1,
+                       help="Learning rate ratio for DSINE when unfrozen (default: 0.1x of main LR)")
     parser.add_argument("--device", type=str, default="cuda",
                        help="Device to use (cuda or cpu)")
     
@@ -64,25 +81,56 @@ def parse_args():
                        help="Gradient clipping max norm (0 to disable)")
     parser.add_argument("--warmup_epochs", type=int, default=5,
                        help="Number of warmup epochs")
+    parser.add_argument("--min_lr", type=float, default=1e-6,
+                       help="Minimum learning rate for cosine annealing (default: 1e-6)")
+    
+    # Curriculum learning parameters
     parser.add_argument("--curriculum", action="store_true",
                        help="Use curriculum learning for loss weights")
+    parser.add_argument("--lum_loss_start", type=float, default=0.1,
+                       help="Initial luminance loss weight (default: 0.1)")
+    parser.add_argument("--lum_loss_end", type=float, default=1.0,
+                       help="Final luminance loss weight (default: 1.0)")
+    parser.add_argument("--curriculum_ratio", type=float, default=0.5,
+                       help="Fraction of training to reach max luminance weight (default: 0.5)")
+    
+    # Component-specific learning rates
+    parser.add_argument("--normals_lr_ratio", type=float, default=1.0,
+                       help="Learning rate ratio for normals network (default: 1.0x)")
+    parser.add_argument("--light_lr_ratio", type=float, default=1.0,
+                       help="Learning rate ratio for light network (default: 1.0x)")
+    parser.add_argument("--phong_lr_ratio", type=float, default=1.0,
+                       help="Learning rate ratio for Phong layer (default: 1.0x)")
+    
+    # Training control
     parser.add_argument("--augmentation", action="store_true", default=True,
                        help="Enable data augmentation (default: True)")
+    parser.add_argument("--save_freq", type=int, default=10,
+                       help="Save checkpoint every N epochs (default: 10)")
+    parser.add_argument("--early_stop_patience", type=int, default=0,
+                       help="Early stopping patience in epochs (0 to disable, default: 0)")
     
     return parser.parse_args()
 
 
-def get_curriculum_weights(epoch, total_epochs):
+def get_curriculum_weights(epoch, total_epochs, start_weight=0.1, end_weight=1.0, transition_ratio=0.5):
     """
     Curriculum learning: gradually increase physics loss weight
+    
+    Args:
+        epoch: Current epoch
+        total_epochs: Total training epochs
+        start_weight: Initial luminance weight
+        end_weight: Final luminance weight
+        transition_ratio: Fraction of training to reach end_weight
     
     Early training: focus on light direction (L1 loss)
     Later training: add physics constraint (luminance loss)
     """
-    progress = epoch / total_epochs
+    progress = epoch / (total_epochs * transition_ratio)
     weight_light = 1.0
-    # Start with 0.1, increase to 1.0 at 50% of training
-    weight_luminance = min(1.0, 0.1 + 1.8 * progress)
+    # Linearly increase from start_weight to end_weight
+    weight_luminance = min(end_weight, start_weight + (end_weight - start_weight) * progress)
     return weight_light, weight_luminance
 
 
@@ -163,7 +211,7 @@ def train_one_epoch(model, train_loader, criterion, optimizer, device, epoch,
         # Forward pass
         optimizer.zero_grad()
         
-        if isinstance(model, (FusionNetworkResNet, FusionNetworkInception)):
+        if isinstance(model, FUSION_MODELS):
             outputs = model(images)
             
             if isinstance(criterion, FusionLoss):
@@ -215,7 +263,7 @@ def validate(model, val_loader, criterion, device, use_fusion=False):
             gt_luminance = batch['luminance'].to(device)
             
             # Forward pass
-            if isinstance(model, (FusionNetworkResNet, FusionNetworkInception)):
+            if isinstance(model, FUSION_MODELS):
                 outputs = model(images)
                 predictions = outputs['light']
                 
@@ -308,6 +356,15 @@ def main():
         if args.architecture == "inception":
             print("Using Fusion Network - Inception (Original TF Architecture)")
             model = get_fusion_network_inception()
+        elif args.architecture == "dsine":
+            print("Using Fusion Network - DSINE Normals + Custom Light Network")
+            if not args.dsine_checkpoint:
+                raise ValueError("--dsine_checkpoint required for DSINE architecture")
+            print(f"DSINE checkpoint: {args.dsine_checkpoint}")
+            model = get_fusion_network_dsine(args.dsine_checkpoint, device=device)
+        elif args.architecture == "swin":
+            print("Using Fusion Network - Swin Transformer Normals + Custom Light Network")
+            model = get_fusion_network_swin(pretrained_normals=True, img_size=(256, 144))
         else:
             print("Using Fusion Network - ResNet18 (ImageNet Pretrained)")
             model = get_fusion_network_resnet(pretrained=True)
@@ -329,17 +386,32 @@ def main():
     
     # Loss function with curriculum learning support
     if args.fusion:
-        criterion = FusionLoss(weight_light=1.0, weight_luminance=0.1 if args.curriculum else 1.0)
+        initial_lum_weight = args.lum_loss_start if args.curriculum else 1.0
+        criterion = FusionLoss(weight_light=1.0, weight_luminance=initial_lum_weight)
     else:
         criterion = LightDirectionLoss(angular_weight=1.0, mse_weight=1.0)
     
     # Optimizer: AdamW with weight decay
-    optimizer = optim.AdamW(
-        model.parameters(), 
-        lr=args.learning_rate,
-        weight_decay=args.weight_decay,
-        betas=(0.9, 0.999)
-    )
+    # DSINE mode: only optimize Light Network + Phong Layer
+    if args.architecture == "dsine" and args.fusion:
+        print("DSINE mode: Only training Light Network + Phong Layer")
+        trainable_params = model.get_trainable_parameters()
+        trainable_count = sum(p.numel() for p in trainable_params)
+        total_count = sum(p.numel() for p in model.parameters() if hasattr(p, 'numel'))
+        print(f"Trainable: {trainable_count:,} / Total: {total_count:,} ({100*trainable_count/total_count:.1f}%)")
+        optimizer = optim.AdamW(
+            trainable_params,
+            lr=args.learning_rate,
+            weight_decay=args.weight_decay,
+            betas=(0.9, 0.999)
+        )
+    else:
+        optimizer = optim.AdamW(
+            model.parameters(), 
+            lr=args.learning_rate,
+            weight_decay=args.weight_decay,
+            betas=(0.9, 0.999)
+        )
     
     # Learning rate scheduler: Warmup + Cosine Annealing (平滑下降，不重啟)
     warmup_scheduler = LinearLR(
@@ -371,11 +443,59 @@ def main():
         print(f"Epoch {epoch}/{args.epochs}")
         print(f"{'='*50}")
         
+        # DSINE Unfreezing: 在指定 epoch 解凍 DSINE
+        if (args.architecture == "dsine" and args.fusion and 
+            args.unfreeze_dsine_epoch and epoch == args.unfreeze_dsine_epoch):
+            print(f"\n🔓 Unfreezing DSINE at epoch {epoch}...")
+            
+            # 解凍 DSINE
+            unfrozen_params = model.unfreeze_dsine(unfreeze_ratio=args.unfreeze_ratio)
+            
+            if unfrozen_params:
+                # 創建新的優化器，包含解凍的 DSINE 參數
+                # Light Network + Phong: 保持原學習率
+                # DSINE: 使用較小的學習率
+                param_groups = [
+                    {
+                        'params': model.get_trainable_parameters(),  # Light + Phong
+                        'lr': args.learning_rate,
+                        'name': 'light_phong'
+                    },
+                    {
+                        'params': unfrozen_params,  # DSINE
+                        'lr': args.learning_rate * args.dsine_lr_ratio,
+                        'name': 'dsine'
+                    }
+                ]
+                
+                optimizer = optim.AdamW(
+                    param_groups,
+                    weight_decay=args.weight_decay,
+                    betas=(0.9, 0.999)
+                )
+                
+                # 重建學習率調度器
+                remaining_epochs = args.epochs - epoch + 1
+                scheduler = CosineAnnealingLR(
+                    optimizer,
+                    T_max=remaining_epochs,
+                    eta_min=1e-6
+                )
+                
+                print(f"✅ Optimizer updated with DSINE parameters")
+                print(f"   - Light+Phong LR: {args.learning_rate:.2e}")
+                print(f"   - DSINE LR: {args.learning_rate * args.dsine_lr_ratio:.2e}")
+        
         # Update loss weights for curriculum learning
         if args.curriculum and args.fusion:
-            w_light, w_lum = get_curriculum_weights(epoch, args.epochs)
+            w_light, w_lum = get_curriculum_weights(
+                epoch, args.epochs, 
+                start_weight=args.lum_loss_start,
+                end_weight=args.lum_loss_end,
+                transition_ratio=args.curriculum_ratio
+            )
             criterion.set_weights(w_light, w_lum)
-            print(f"Curriculum weights: light={w_light:.2f}, luminance={w_lum:.2f}")
+            print(f"Curriculum weights: light={w_light:.2f}, luminance={w_lum:.3f}")
         
         # Train
         train_loss, train_l1, train_l2 = train_one_epoch(
