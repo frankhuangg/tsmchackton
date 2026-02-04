@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>Three.js 模型預測視覺化整合</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; font-family: 'Segoe UI', sans-serif; }
+        #controls {
+            position: absolute; top: 20px; left: 20px; background: rgba(0,0,0,0.85); 
+            padding: 20px; border-radius: 12px; color: white; z-index: 10;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            border: 1px solid rgba(255,255,255,0.1);
+            backdrop-filter: blur(10px);
+            width: 280px;
+        }
+        h3 { margin: 0 0 15px 0; color: #00ffcc; text-shadow: 0 0 15px rgba(0, 255, 204, 0.3); font-size: 1.1rem; border-bottom: 1px solid #444; padding-bottom: 10px;}
+        .data-display { background: #222; padding: 10px; border-radius: 6px; margin-bottom: 10px; font-family: monospace; border: 1px solid #444;}
+        .val { color: #00ffcc; font-weight: bold; }
+        
+        button { padding: 12px 20px; cursor: pointer; background: linear-gradient(135deg, #00ffcc, #008866); border: none; border-radius: 6px; font-weight: bold; color: #111; width: 100%; margin-top: 5px; margin-bottom: 5px; transition: transform 0.1s;}
+        button.api-btn { background: linear-gradient(135deg, #ff44aa, #aa0044); color: white; }
+        button:active { transform: scale(0.98); }
+
+        #info { margin-top: 15px; font-size: 0.85em; color: #ccc; line-height: 1.6; border-top: 1px solid #444; padding-top: 10px;}
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.min.js"></script>
+</head>
+<body>
+
+    <div id="controls">
+        <h3>🤖 模型預測視覺化</h3>
+        
+        <input type="file" id="imageInput" accept="image/*" style="width:100%; margin-bottom:10px; color:#888;">
+        
+        <div class="data-display">
+            Pred Vector:<br>
+            X: <span id="valX" class="val">0.00</span><br>
+            Y: <span id="valY" class="val">0.00</span><br>
+            Z: <span id="valZ" class="val">0.00</span>
+        </div>
+
+        <button onclick="uploadAndPredict()" class="api-btn">⚡ 執行模型預測</button>
+        <button onclick="resetView()">重置視角</button>
+        
+        <div id="info">
+            <p>• 圖片原色顯示 (不受光照)</p>
+            <p>• Z > 0 為射入方向</p>
+            <p style="color:#666; font-size:0.8em;">*請在代碼底部 function 對接你的 API</p>
+        </div>
+    </div>
+
+    <script>
+        let scene, camera, renderer, controls;
+        let imagePlane, masterArrowGroup;
+        let arrowsContainer = new THREE.Group();
+        let customAxesGroup = new THREE.Group(); 
+        let planeDims = { width: 0, height: 0 };
+
+        // 儲存當前的向量狀態
+        let currentVector = { x: 0, y: 0, z: 1 };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a1a);
+            
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(6, -6, 10); 
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+
+            // 燈光 (僅用於箭頭陰影，不影響圖片)
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5); 
+            scene.add(ambientLight);
+            const mainLight = new THREE.DirectionalLight(0xffffff, 2.0);
+            mainLight.position.set(-5, -5, 10);
+            mainLight.castShadow = true;
+            scene.add(mainLight);
+
+            createCustomAxes();
+            // scene.add(customAxesGroup);
+
+            createProjectionArrowPrototype(); 
+            scene.add(arrowsContainer);
+            
+            // 預設地板
+            createDefaultPlane();
+
+            // 初始執行一次
+            updateVectorDisplay(0.5, 0.5, 1.0);
+
+            window.addEventListener('resize', onWindowResize, false);
+            animate();
+        }
+
+        // --- 核心功能：接收模型預測並更新畫面 ---
+        function updateVectorDisplay(x, y, z) {
+            // 1. 更新全域變數
+            currentVector = { x, y, z };
+
+            // 2. 更新 UI 文字顯示
+            document.getElementById('valX').innerText = x.toFixed(2);
+            document.getElementById('valY').innerText = y.toFixed(2);
+            document.getElementById('valZ').innerText = z.toFixed(2);
+
+            // 3. 更新 3D 箭頭
+            renderArrows(x, y, z);
+        }
+
+        function renderArrows(vx, vy, vz) {
+            arrowsContainer.clear();
+
+            // Z 方向轉換：User(+) -> Threejs(-)
+            const threeZ = -vz; 
+            const dirVector = new THREE.Vector3(vx, vy, threeZ);
+
+            const cols = 5;
+            const rows = 3;
+            const w = planeDims.width || 8;
+            const h = planeDims.height || 6;
+            
+            const startX = -w / 2;
+            const startY = -h / 2;
+            const stepX = w / (cols + 1);
+            const stepY = h / (rows + 1);
+
+            for (let i = 1; i <= cols; i++) {
+                for (let j = 1; j <= rows; j++) {
+                    const x = startX + i * stepX;
+                    const y = startY + j * stepY;
+                    placeArrow(x, y, vx, vy, threeZ); // 注意這裡傳入的是修正後的 threeZ
+                }
+            }
+        }
+
+        function placeArrow(baseX, baseY, vx, vy, vz) {
+            const group = masterArrowGroup.clone();
+            group.position.set(baseX, baseY, 0); 
+            
+            // 調整實體箭頭
+            const arrowMesh = group.getObjectByName("RealArrow");
+            const targetVec = new THREE.Vector3(vx, vy, vz);
+            const arrowLen = targetVec.length();
+            
+            if (arrowLen > 0.01) {
+                arrowMesh.scale.set(1, arrowLen, 1);
+                const defaultDir = new THREE.Vector3(0, 1, 0);
+                arrowMesh.quaternion.setFromUnitVectors(defaultDir, targetVec.normalize());
+            }
+
+            // 垂直投影線位置
+            const dropLine = group.getObjectByName("DropLine");
+            const positions = dropLine.geometry.attributes.position.array;
+            
+            positions[0] = vx; positions[1] = vy; positions[2] = vz; // Tip
+            positions[3] = vx; positions[4] = vy; positions[5] = 0;  // Floor
+            
+            dropLine.geometry.attributes.position.needsUpdate = true;
+            dropLine.computeLineDistances(); 
+
+            arrowsContainer.add(group);
+        }
+
+        // --- 圖片處理 (原色修正版) ---
+        document.getElementById('imageInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if(!file) return;
+            const loader = new THREE.TextureLoader();
+            loader.load(URL.createObjectURL(file), function(texture) {
+                if (imagePlane) scene.remove(imagePlane);
+
+                // 修正：使用 sRGB Encoding 與 Basic 材質
+                const aspect = texture.image.width / texture.image.height;
+                const planeHeight = 6;
+                const planeWidth = planeHeight * aspect;
+                planeDims = { width: planeWidth, height: planeHeight };
+                
+                const geometry = new THREE.PlaneGeometry(planeWidth, planeHeight);
+                const material = new THREE.MeshBasicMaterial({ 
+                    map: texture, side: THREE.DoubleSide, opacity:0.8, transparent:true 
+                });  
+                imagePlane = new THREE.Mesh(geometry, material);
+                imagePlane.position.z = 0;
+                scene.add(imagePlane);
+                
+                // 圖片載入後，重新渲染箭頭以符合新尺寸
+                renderArrows(currentVector.x, currentVector.y, currentVector.z);
+            });
+        });
+
+        // --- 以下為輔助函數 (幾何體建立) ---
+        function createDefaultPlane() {
+            const geometry = new THREE.PlaneGeometry(8, 6);
+            const material = new THREE.MeshBasicMaterial({ 
+                color: 0x333333, side: THREE.DoubleSide, transparent: true, opacity: 0.3 
+            });
+            imagePlane = new THREE.Mesh(geometry, material);
+            scene.add(imagePlane);
+        }
+
+        function createCustomAxes() {
+            const axisLength = 4;
+            const headLength = 0.4; const headWidth = 0.2;
+            customAxesGroup.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0,0,0), axisLength, 0xff4444, headLength, headWidth));
+            customAxesGroup.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0,0,0), axisLength, 0x44ff44, headLength, headWidth));
+            // Z軸指向螢幕內
+            customAxesGroup.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0,0,0), axisLength, 0x44aaff, headLength, headWidth));
+        }
+
+        function createProjectionArrowPrototype() {
+            masterArrowGroup = new THREE.Group();
+            const arrowLen = 1.0; const shaftRadius = 0.05; const headRadius = 0.15; const headLen = 0.25;
+            const mat = new THREE.MeshStandardMaterial({ color: 0xffcc00, metalness: 0.5, roughness: 0.2 });
+
+            const shaftGeo = new THREE.CylinderGeometry(shaftRadius, shaftRadius, arrowLen - headLen, 16);
+            shaftGeo.translate(0, (arrowLen - headLen) / 2, 0); 
+            const headGeo = new THREE.ConeGeometry(headRadius, headLen, 32);
+            headGeo.translate(0, arrowLen - headLen / 2, 0);
+
+            const arrowObj = new THREE.Group();
+            arrowObj.add(new THREE.Mesh(shaftGeo, mat));
+            arrowObj.add(new THREE.Mesh(headGeo, mat));
+            arrowObj.name = "RealArrow";
+            masterArrowGroup.add(arrowObj);
+
+            const lineGeo = new THREE.BufferGeometry();
+            lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+            const dropLine = new THREE.Line(lineGeo, new THREE.LineDashedMaterial({ color: 0xaaaaaa, dashSize: 0.15, gapSize: 0.08, linewidth: 2 }));
+            dropLine.name = "DropLine";
+            masterArrowGroup.add(dropLine);
+        }
+
+        function resetView() {
+            controls.reset();
+            camera.position.set(6, -6, 10);
+        }
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        // ==========================================
+        // 🚀 真實模型整合區
+        // ==========================================
+
+        /**
+         * 上傳圖片並取得預測結果
+         */
+        async function uploadAndPredict() {
+            const fileInput = document.getElementById('imageInput');
+            const file = fileInput.files[0];
+
+            if (!file) {
+                alert("請先選擇一張圖片！");
+                return;
+            }
+
+            // 1. 準備按鈕狀態
+            const btn = document.querySelector('button.api-btn');
+            const originalText = btn.innerText;
+            btn.innerText = "⏳ 計算中...";
+            btn.disabled = true;
+
+            try {
+                // 2. 打包圖片資料
+                const formData = new FormData();
+                formData.append('image', file);
+
+                // 3. 發送給 Python Server (app.py)
+                // 網址相對路徑 /predict 即可，因為 HTML 也是由 app.py 提供的
+                const response = await fetch('/predict', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                if (!response.ok) {
+                    throw new Error(`Server Error: ${response.status}`);
+                }
+
+                // 4. 解析回傳的 JSON
+                const data = await response.json();
+                console.log("Model Result:", data);
+
+                // 5. 更新 Three.js 畫面
+                // 這裡假設你的模型回傳的 key 是 x, y, z
+                updateVectorDisplay(data.x, data.y, data.z);
+
+            } catch (error) {
+                console.error("預測失敗:", error);
+                alert("預測失敗，請檢查 Python 控制台錯誤訊息。");
+            } finally {
+                // 復原按鈕
+                btn.innerText = originalText;
+                btn.disabled = false;
+            }
+        }
+        function simulateModelPrediction() {
+            console.log("Fetching prediction...");
+            
+            // 模擬隨機產生一個標準化向量
+            const rx = (Math.random() - 0.5) * 2; 
+            const ry = (Math.random() - 0.5) * 2;
+            const rz = (Math.random() - 0.5) * 2; // 你的模型輸出 Z
+            
+            // 正規化 (Normalization) - 假設你的模型輸出單位向量
+            const len = Math.sqrt(rx*rx + ry*ry + rz*rz);
+            const x = rx / len;
+            const y = ry / len;
+            const z = rz / len;
+
+            console.log(`Prediction: x=${x}, y=${y}, z=${z}`);
+
+            // === 關鍵：將預測結果傳給 3D 視圖 ===
+            updateVectorDisplay(x, y, z);
+        }
+
+        // 如果你是用 fetch API 接後端，範例寫法如下：
+        /*
+        async function getPredictionFromAPI() {
+            const res = await fetch('http://your-api.com/predict', { method: 'POST', body: ... });
+            const data = await res.json();
+            // 假設回傳格式是 { vector: [0.5, 0.2, 0.8] }
+            updateVectorDisplay(data.vector[0], data.vector[1], data.vector[2]);
+        }
+        */
+
+        init();
+    </script>
+</body>
+</html>
