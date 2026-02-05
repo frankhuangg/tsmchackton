@@ -34,13 +34,16 @@ def predict():
     
     try:
         # 呼叫你的模型
-        x, y, z = predict_vector(file)
+        x, y, z, bx, by, bz= predict_vector(file)
         
         # 回傳 JSON 給前端
         return jsonify({
             'x': float(x),
             'y': float(y),
-            'z': float(z)
+            'z': float(z),
+            'baseline_x': float(bx),
+            'baseline_y': float(by),
+            'baseline_z': float(bz)
         })
     except Exception as e:
         print(f"Error: {e}")

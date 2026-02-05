@@ -5,140 +5,156 @@ import numpy as np
 import os
 
 # --- 1. 引用你的模型架構 ---
-# 這些 import 必須與你的資料夾結構 models/ 對應
 try:
     from models.fusion_network_resnet import get_fusion_network_resnet
     from models.fusion_network_inception import get_fusion_network_inception
     from models.light_network_resnet import get_light_network_resnet
 except ImportError:
-    print("❌ 錯誤：找不到 models 資料夾。請確保 my_model.py 與 models/ 在同一層目錄。")
+    print("❌ 錯誤：找不到 models 資料夾。請確保 predict.py 與 models/ 在同一層目錄。")
 
 # ==========================================
 # ⚙️ 設定區域 (請根據你的訓練參數修改這裡)
 # ==========================================
-# 請將此路徑改為你實際訓練好的 .pth 檔案路徑
-MODEL_PATH = "models/best_model.pth" 
 
-# 必須與訓練時的設定一致
-ARCHITECTURE = "inception"  # 選項: "inception" 或 "resnet"
-USE_FUSION = True           # 是否使用 Fusion Network (True/False)
+# --- A. Our Model 設定 (黃色箭頭) ---
+OUR_MODEL_PATH = "models/best_model.pth" 
+OUR_ARCHITECTURE = "inception"  # "inception" 或 "resnet"
+OUR_USE_FUSION = True
 
-# 圖片輸入尺寸 (Height, Width)
-# 注意：你的測試腳本寫 img_size=(256, 144) 通常指 (W, H)
-# 但 torchvision.transforms.Resize 吃的是 (H, W)
+# --- B. Baseline Model 設定 (綠色箭頭) ---
+# 請修改這裡為你 Baseline 模型的路徑
+BASE_MODEL_PATH = "models/baseline_model.pth" 
+BASE_ARCHITECTURE = "resnet"    # 假設 Baseline 用的是 ResNet
+BASE_USE_FUSION = False         # 假設 Baseline 沒有用 Fusion
+
+# 通用設定
 INPUT_SIZE = (144, 256)     
-
-# 裝置設定
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 # ==========================================
 
 
-# --- 2. 初始化模型 (全域變數，啟動伺服器時載入一次) ---
-print(f"🔄 正在初始化模型: Arch={ARCHITECTURE}, Fusion={USE_FUSION}, Device={DEVICE}...")
+# --- 2. 初始化模型 (全域變數) ---
+print(f"🔄 正在初始化模型 (Device={DEVICE})...")
 
-model = None
+model_our = None
+model_base = None
 
-def load_model():
-    global model
+def _build_model(arch, use_fusion):
+    """輔助函式：根據參數建立模型實例"""
+    if use_fusion:
+        if arch == "inception":
+            return get_fusion_network_inception()
+        else:
+            return get_fusion_network_resnet(pretrained=False)
+    else:
+        return get_light_network_resnet(input_channels=3, pretrained=False)
+
+def _load_weights(model, path):
+    """輔助函式：載入權重"""
+    if os.path.exists(path):
+        checkpoint = torch.load(path, map_location=DEVICE, weights_only=False)
+        if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+            model.load_state_dict(checkpoint['model_state_dict'])
+        else:
+            model.load_state_dict(checkpoint)
+        model = model.to(DEVICE)
+        model.eval()
+        print(f"✅ 模型載入成功：{path}")
+        return model
+    else:
+        print(f"⚠️ 警告：找不到模型檔案 {path}，將使用隨機權重。")
+        model = model.to(DEVICE)
+        model.eval()
+        return model
+
+def load_models():
+    global model_our, model_base
+    
+    # 1. 載入 Our Model
     try:
-        # 1. 實例化模型架構
-        if USE_FUSION:
-            if ARCHITECTURE == "inception":
-                model = get_fusion_network_inception()
-            else:
-                model = get_fusion_network_resnet(pretrained=False)
-        else:
-            model = get_light_network_resnet(input_channels=3, pretrained=False)
-
-        # 2. 載入權重
-        if os.path.exists(MODEL_PATH):
-            # 參考你的測試腳本，加入 weights_only=False 以相容舊版存檔
-            checkpoint = torch.load(MODEL_PATH, map_location=DEVICE, weights_only=False)
-            
-            # 處理 state_dict：有時候存檔是整個 dict，有時候直接是 state_dict
-            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
-                model.load_state_dict(checkpoint['model_state_dict'])
-            else:
-                model.load_state_dict(checkpoint)
-                
-            model = model.to(DEVICE)
-            model.eval() # 設定為推論模式
-            print(f"✅ 模型載入成功：{MODEL_PATH}")
-        else:
-            print(f"⚠️ 警告：找不到模型檔案 {MODEL_PATH}")
-            print("👉 系統將使用「隨機權重」的模型進行測試 (僅供除錯用)")
-            model = model.to(DEVICE)
-            model.eval()
-
+        print(f"   -> Loading Our Model ({OUR_ARCHITECTURE})...")
+        model_our = _build_model(OUR_ARCHITECTURE, OUR_USE_FUSION)
+        model_our = _load_weights(model_our, OUR_MODEL_PATH)
     except Exception as e:
-        print(f"❌ 模型載入嚴重失敗: {e}")
-        model = None
+        print(f"❌ Our Model 載入失敗: {e}")
+        model_our = None
+
+    # 2. 載入 Baseline Model
+    try:
+        print(f"   -> Loading Baseline Model ({BASE_ARCHITECTURE})...")
+        model_base = _build_model(BASE_ARCHITECTURE, BASE_USE_FUSION)
+        model_base = _load_weights(model_base, BASE_MODEL_PATH)
+    except Exception as e:
+        print(f"❌ Baseline Model 載入失敗: {e}")
+        model_base = None
 
 # 執行載入
-load_model()
+load_models()
 
 
-# --- 3. 定義圖片預處理 (Transforms) ---
-# 這裡模擬 DataLoader 的行為，但針對單張 PIL 圖片
+# --- 3. 定義圖片預處理 ---
 transform_pipeline = transforms.Compose([
-    transforms.Resize(INPUT_SIZE),  # Resize to (144, 256)
-    transforms.ToTensor(),          # 轉為 Tensor 並歸一化到 [0, 1]
-    # 如果你的訓練過程有加 Normalize，請解除下方註解並填入數值
+    transforms.Resize(INPUT_SIZE),
+    transforms.ToTensor(),
     # transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]) 
 ])
 
+def _run_inference(model, input_tensor):
+    """通用推論邏輯"""
+    if model is None: return 0.0, 0.0, 1.0
 
-# --- 4. 核心預測函式 (供 app.py 呼叫) ---
+    with torch.no_grad():
+        output = model(input_tensor)
+        
+        if isinstance(output, dict):
+            pred_vector = output['light']
+        else:
+            pred_vector = output
+            
+        pred_vector = pred_vector.cpu().numpy()[0]
+    
+    # 正規化
+    norm = np.linalg.norm(pred_vector)
+    if norm > 0:
+        pred_vector = pred_vector / norm
+        
+    return float(pred_vector[0]), float(pred_vector[1]), float(pred_vector[2])
+
+
+# --- 4. 預測介面 ---
+
 def predict_vector(image_file):
     """
-    接收圖片檔案 (FileStorage 或路徑)，回傳 (x, y, z)
+    主要接口：一次回傳兩個模型的預測結果
+    回傳格式: (our_x, our_y, our_z, base_x, base_y, base_z)
     """
-    global model
-    
-    if model is None:
-        # 如果模型沒載入成功，回傳假資料避免當機
-        return 0.0, 0.0, 1.0
-    
     try:
-        # 1. 讀取圖片並轉為 RGB (避免 PNG 透明通道問題)
+        # 讀取並預處理圖片
         image = Image.open(image_file).convert('RGB')
+        input_tensor = transform_pipeline(image).unsqueeze(0).to(DEVICE)
         
-        # 2. 預處理
-        input_tensor = transform_pipeline(image)
-        # 增加 Batch 維度: [C, H, W] -> [1, C, H, W]
-        input_tensor = input_tensor.unsqueeze(0).to(DEVICE)
+        # 1. 執行 Our Model 預測
+        ox, oy, oz = _run_inference(model_our, input_tensor)
         
-        # 3. 推論
-        with torch.no_grad():
-            output = model(input_tensor)
-            
-            # 4. 處理輸出格式
-            # 你的測試腳本中，Fusion 模型輸出是 dict {'light': ...}
-            if isinstance(output, dict):
-                pred_vector = output['light']
-            else:
-                pred_vector = output
-                
-            # 轉回 numpy array
-            pred_vector = pred_vector.cpu().numpy()[0] # 取 batch 第一筆 -> [x, y, z]
+        # 2. 執行 Baseline Model 預測
+        bx, by, bz = _run_inference(model_base, input_tensor)
         
-        # 5. 正規化向量 (L2 Norm)
-        # 確保回傳的是單位向量
-        norm = np.linalg.norm(pred_vector)
-        if norm > 0:
-            pred_vector = pred_vector / norm
-            
-        x, y, z = pred_vector
-        
-        # 回傳 Python float 格式 (JSON 序列化需要)
-        return float(x), float(y), float(z)
+        return ox, oy, oz, bx, by, bz
 
     except Exception as e:
         print(f"預測過程發生錯誤: {e}")
-        # 發生錯誤時回傳預設值
+        return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0
+
+
+# 如果你只想單獨跑 Baseline，也可以用這個
+def predict_baseline_only(image_file):
+    try:
+        image = Image.open(image_file).convert('RGB')
+        input_tensor = transform_pipeline(image).unsqueeze(0).to(DEVICE)
+        return _run_inference(model_base, input_tensor)
+    except Exception as e:
+        print(f"Baseline 預測錯誤: {e}")
         return 0.0, 0.0, 1.0
 
-# --- 本地測試區塊 ---
 if __name__ == "__main__":
-    print("請直接執行 app.py 來啟動伺服器。")
-    print("若要測試此腳本，請修改 main 區塊載入一張圖片。")
+    print("模型載入測試完成。請執行 app.py 啟動伺服器。")
