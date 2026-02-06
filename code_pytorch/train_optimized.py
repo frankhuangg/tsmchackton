@@ -30,7 +30,7 @@ from models.fusion_network_inception import FusionNetworkInception, get_fusion_n
 from models.fusion_network_dsine import FusionNetworkDSINE, get_fusion_network_dsine
 from models.fusion_network_swin import FusionNetworkSwin, get_fusion_network_swin
 from models.light_network_simple import LightNetworkSimple, get_light_network_simple
-from DataLoader import create_data_loaders
+from code_pytorch.DataLoader import create_data_loaders
 
 # Fusion model types
 FUSION_MODELS = (FusionNetworkResNet, FusionNetworkInception, FusionNetworkDSINE, FusionNetworkSwin)

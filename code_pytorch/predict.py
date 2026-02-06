@@ -9,23 +9,24 @@ try:
     from models.fusion_network_resnet import get_fusion_network_resnet
     from models.fusion_network_inception import get_fusion_network_inception
     from models.light_network_resnet import get_light_network_resnet
-except ImportError:
-    print("❌ 錯誤：找不到 models 資料夾。請確保 predict.py 與 models/ 在同一層目錄。")
+    from models.fusion_network_dsine_shadow import get_fusion_network_dsine_shadow
+except ImportError as e:
+    print("❌ 錯誤：找不到 models 資料夾。請確保 predict.py 與 models/ 在同一層目錄。" + str(e))
 
 # ==========================================
 # ⚙️ 設定區域 (請根據你的訓練參數修改這裡)
 # ==========================================
 
 # --- A. Our Model 設定 (黃色箭頭) ---
-OUR_MODEL_PATH = "models/best_model.pth" 
-OUR_ARCHITECTURE = "inception"  # "inception" 或 "resnet"
+OUR_MODEL_PATH = "code_pytorch/models/our.pth" 
+OUR_ARCHITECTURE = "shadow"  # "inception" 或 "resnet"
 OUR_USE_FUSION = True
 
 # --- B. Baseline Model 設定 (綠色箭頭) ---
 # 請修改這裡為你 Baseline 模型的路徑
-BASE_MODEL_PATH = "models/baseline_model.pth" 
-BASE_ARCHITECTURE = "resnet"    # 假設 Baseline 用的是 ResNet
-BASE_USE_FUSION = False         # 假設 Baseline 沒有用 Fusion
+BASE_MODEL_PATH = "code_pytorch/models_fixed/baseline1.pth" 
+BASE_ARCHITECTURE = "inception"    # 假設 Baseline 用的是 ResNet
+BASE_USE_FUSION = True         # 假設 Baseline 沒有用 Fusion
 
 # 通用設定
 INPUT_SIZE = (144, 256)     
@@ -42,7 +43,9 @@ model_base = None
 def _build_model(arch, use_fusion):
     """輔助函式：根據參數建立模型實例"""
     if use_fusion:
-        if arch == "inception":
+        if arch == "shadow":
+            return get_fusion_network_dsine_shadow("code_pytorch/models/dsine.pt","code_pytorch/models/midas_v21_small_256.pt")
+        elif arch == "inception":
             return get_fusion_network_inception()
         else:
             return get_fusion_network_resnet(pretrained=False)
@@ -85,7 +88,7 @@ def load_models():
         model_base = _build_model(BASE_ARCHITECTURE, BASE_USE_FUSION)
         model_base = _load_weights(model_base, BASE_MODEL_PATH)
     except Exception as e:
-        print(f"❌ Baseline Model 載入失敗: {e}")
+        print(f"❌ Baseline Model 載入失敗: {str(e)[0:1000]}")
         model_base = None
 
 # 執行載入
@@ -123,6 +126,44 @@ def _run_inference(model, input_tensor):
 
 # --- 4. 預測介面 ---
 
+def _setup_transforms(img_size):
+    """
+    Setup basic image transformations (resize only)
+    Augmentation and normalization are applied in __getitem__
+    to match TF ImageDataGenerator behavior
+    """
+    # 完全還原 TF 實作：只做 resize 和 rescale (ToTensor)
+    # samplewise normalization 在 __getitem__ 中手動應用
+    base_transform = transforms.Compose([
+        transforms.Resize(img_size[::-1]),  # PIL uses (h, w)
+        transforms.ToTensor(),  # Converts to [0, 1] and changes to (C, H, W)
+    ])
+    return base_transform
+
+def _apply_samplewise_normalization(tensor):
+    """
+    Apply samplewise normalization matching TF ImageDataGenerator.standardize():
+    1. Tensor is already in [0,1] from ToTensor() (matching rescale=1./255)
+    2. samplewise_center: subtract mean of the tensor
+    3. samplewise_std_normalization: divide by std of the tensor
+    
+    Args:
+        tensor: (C, H, W) in range [0, 1]
+    Returns:
+        normalized tensor
+    """
+    # Calculate mean and std across all dimensions
+    mean = tensor.mean()
+    std = tensor.std()
+    
+    # Standardize: (x - mean) / std
+    if std > 0:
+        normalized = (tensor - mean) / std
+    else:
+        normalized = tensor - mean
+        
+    return normalized
+
 def predict_vector(image_file):
     """
     主要接口：一次回傳兩個模型的預測結果
@@ -130,13 +171,22 @@ def predict_vector(image_file):
     """
     try:
         # 讀取並預處理圖片
-        image = Image.open(image_file).convert('RGB')
-        input_tensor = transform_pipeline(image).unsqueeze(0).to(DEVICE)
         
         # 1. 執行 Our Model 預測
+        base_transform = _setup_transforms((256, 144))
+        pil_image = Image.open(image_file).convert('RGB')
+        image = base_transform(pil_image)
+        image = _apply_samplewise_normalization(image)
+        input_tensor = image.unsqueeze(0).to(DEVICE)
         ox, oy, oz = _run_inference(model_our, input_tensor)
         
+        # image = Image.open(image_file).convert('RGB')
+        # input_tensor = transform_pipeline(image).unsqueeze(0).to(DEVICE)
+        # ox, oy, oz = _run_inference(model_our, input_tensor)
+        
         # 2. 執行 Baseline Model 預測
+        image = Image.open(image_file).convert('RGB')
+        input_tensor = transform_pipeline(image).unsqueeze(0).to(DEVICE)
         bx, by, bz = _run_inference(model_base, input_tensor)
         
         return ox, oy, oz, bx, by, bz

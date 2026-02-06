@@ -9,8 +9,8 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 try:
     from predict import predict_vector
     print("✅ 成功載入 predict.py")
-except ImportError:
-    print("⚠️ 找不到 my_model.py，將使用模擬數據")
+except ImportError as e:
+    print("⚠️ 找不到 my_model.py，將使用模擬數據" + str(e))
     # 如果沒找到檔案，用假的函式頂替，避免報錯
     import random
     def predict_vector(img):
@@ -38,12 +38,12 @@ def predict():
         
         # 回傳 JSON 給前端
         return jsonify({
-            'x': float(x),
-            'y': float(y),
-            'z': float(z),
-            'baseline_x': float(bx),
-            'baseline_y': float(by),
-            'baseline_z': float(bz)
+            'x': float(-x),
+            'y': float(-y),
+            'z': float(-z),
+            'baseline_x': float(-bx),
+            'baseline_y': float(-by),
+            'baseline_z': float(-bz)
         })
     except Exception as e:
         print(f"Error: {e}")
