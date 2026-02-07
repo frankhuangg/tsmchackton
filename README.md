@@ -63,3 +63,18 @@ If the reader wants to use this code in his/her research or projects an acknowle
 }
 ```
 
+指令
+
+python3 test_light_normals_fusion.py \
+  --dataset_folder /path/to/your/dataset \
+  --model_path /path/to/trained_model.pth \
+  --output_dir ./results_full_dataset \
+  --fusion \
+  --architecture inception
+python3 train_optimized.py \
+  --dataset_folder /path/to/your/dataset \
+  --model_dir ./checkpoints_inception_fusion \
+  --fusion \
+  --architecture inception \
+  --batch_size 32 \
+  --epochs 100 
